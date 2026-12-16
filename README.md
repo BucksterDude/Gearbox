@@ -1,2 +1,2 @@
 # Gearbox
-Gearbox model repos get stored here.
+Gearbox models get stored here.
