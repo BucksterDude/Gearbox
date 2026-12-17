@@ -1,5 +1,8 @@
 """
-AI.py - Evolutionary code synthesizer (bug-fixed version of Cversion.py).
+GearboxEvo.py - Gearbox, an evolutionary code synthesizer.
+
+Note: SAFE_BUILTINS keeps the *generated* programs away from input/open/exit, but it
+is not a security sandbox. Never feed this code you don't trust (see README).
 
 Requires Python 3.9+ (uses ast.unparse).
 
@@ -72,6 +75,8 @@ IGNORED_TOKENS = {
 }
 
 SPAWN_GRACE = 2.0  # extra seconds allowed for process start-up in the fallback executor
+# Generations without a better best before the beam starts over (it's stuck on a hill).
+STAGNATION_LIMIT = 40
 _COMPOUND_CONTINUATION = re.compile(r"(else|elif|except|finally)\b")
 
 
@@ -556,7 +561,7 @@ class Model:
         initial_code = simplify_code(seed) if seed else ""
         initial_eval = self.evaluate(initial_code)
 
-        self.beam = [{
+        self._initial = {
             "code": initial_code,
             "score": initial_eval["score"],
             "outputs": initial_eval["outputs"],
@@ -564,7 +569,11 @@ class Model:
             "all_passed": initial_eval["all_passed"],
             "origin": "seed",
             "gen": 0,
-        }]
+        }
+        self.beam = [self._initial]
+        self.best = self._initial
+        self.stale_generations = 0
+        self.restarts = 0
         self._sync_best()
 
     def _sync_best(self):
@@ -582,7 +591,19 @@ class Model:
                 break
         self.beam = unique
 
-        top = self.beam[0]
+        # The beam can start over, so the best program ever found is kept apart from it.
+        rank = lambda c: (c["all_passed"], c["score"])
+        if rank(self.beam[0]) > rank(self.best):
+            self.best = self.beam[0]
+            self.stale_generations = 0
+        else:
+            self.stale_generations += 1
+        if self.stale_generations >= STAGNATION_LIMIT and not self.best["all_passed"]:
+            self.beam = [self._initial]
+            self.stale_generations = 0
+            self.restarts += 1
+
+        top = self.best
         self.best_code = top["code"]
         self.best_origin = top.get("origin", "seed")
         self.best_score = top["score"]
@@ -808,7 +829,10 @@ class Model:
 
         cands: list[tuple[float, str]] = []
         for expr, val in values.items():
-            sval = str(val).strip()
+            try:
+                sval = str(val).strip()
+            except ValueError:  # ints over 4300 digits refuse to become strings
+                continue
             vnum = self._as_number(val)
 
             if expr != "result" and sval == want:
@@ -1102,7 +1126,8 @@ def main():
             if model.last_suggestions:
                 print(f"   Hint: {model.last_suggestions[0]['hint']}")
             print(f"   Best came from: {model.best_origin} | hint-guided candidates: "
-                  f"{model.hint_tried} generated, {model.hint_kept} kept in beam")
+                  f"{model.hint_tried} generated, {model.hint_kept} kept in beam"
+                  f" | restarts: {model.restarts}")
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
 
@@ -1119,4 +1144,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # Without this, a frozen Windows build (an .exe) re-runs itself in each worker process.
+    multiprocessing.freeze_support()
     main()
